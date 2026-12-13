@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>영상 대본 추출기</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #fff; --ink: #1d1d1b; --muted: #75736c;
+    --line: #e2e0d8; --accent: #2f5d50; --accent-ink: #fff; --warn: #a3431f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a988f;
+      --line: #33332f; --accent: #7fb7a4; --accent-ink: #10201b; --warn: #e88a64; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.6 "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 22px; font-size: 14px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  #drop { border: 1.5px dashed var(--line); border-radius: 10px; padding: 26px; text-align: center;
+    cursor: pointer; transition: border-color .15s, background .15s; }
+  #drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  #drop strong { display: block; font-size: 16px; }
+  #drop span { color: var(--muted); font-size: 13px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 16px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  select, button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  video { width: 100%; max-height: 320px; border-radius: 8px; background: #000; margin-top: 14px; display: none; }
+  #status { overflow-wrap: anywhere; font-size: 14px; margin-top: 14px; min-height: 1.6em; }
+  #status.err { color: var(--warn); }
+  .bar { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; margin-top: 8px; display: none; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .env { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  #segments { max-height: 460px; overflow-y: auto; }
+  .seg { display: grid; grid-template-columns: 76px 1fr; gap: 10px; padding: 7px 4px; border-bottom: 1px solid var(--line); }
+  .seg:last-child { border-bottom: 0; }
+  .seg .t { font: 12px/1.9 ui-monospace, Menlo, monospace; color: var(--accent); cursor: pointer; user-select: none; }
+  .seg .t:hover { text-decoration: underline; }
+  .seg .x { outline: none; border-radius: 4px; padding: 0 3px; }
+  .seg .x:focus { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .empty { color: var(--muted); font-size: 14px; padding: 10px 4px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  .tools .grow { flex: 1 0 100%; }
+  .logbox { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .logbox summary { cursor: pointer; }
+  #log { white-space: pre-wrap; max-height: 180px; overflow-y: auto; font: 12px/1.5 ui-monospace, Menlo, monospace;
+    background: var(--bg); border-radius: 6px; padding: 8px; margin: 6px 0 0; }
+  h2 { font-size: 15px; margin: 0; white-space: nowrap; }
+  select { max-width: 100%; }
+  label { max-width: 100%; }
+  .hint { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>영상 대본 추출기</h1>
+  <p class="sub">mp4·webm 영상의 말소리를 글로 옮겨요. 모든 처리는 이 브라우저 안에서만 하고, 영상은 어디에도 올라가지 않아요.</p>
+
+  <section class="panel">
+    <div id="drop" tabindex="0">
+      <strong>영상 파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong>
+      <span>mp4 · webm · mov · mp3 · m4a · wav</span>
+    </div>
+    <input id="file" type="file" accept="video/*,audio/*,.mp4,.webm,.mov,.mkv,.mp3,.m4a,.wav,.ogg" hidden>
+    <video id="video" controls playsinline></video>
+
+    <div class="row">
+      <label>언어
+        <select id="lang">
+          <option value="korean" selected>한국어</option>
+          <option value="japanese">日本語</option>
+          <option value="english">English</option>
+          <option value="">자동 감지</option>
+        </select>
+      </label>
+      <label>모델 (정확도 ↔ 속도)
+        <select id="model">
+          <option value="onnx-community/whisper-base">base — 빠름, 약 80MB</option>
+          <option value="onnx-community/whisper-small" selected>small — 한국어 권장, 약 250MB</option>
+          <option value="onnx-community/whisper-large-v3-turbo">large-v3-turbo — 가장 정확, 약 600MB+, WebGPU 권장</option>
+        </select>
+      </label>
+      <label>가속
+        <select id="accel">
+          <option value="auto" selected>자동 (GPU 되면 GPU)</option>
+          <option value="wasm">CPU만 사용</option>
+        </select>
+      </label>
+      <button id="go" class="primary" disabled>대본 추출</button>
+      <button id="stop" disabled>중지</button>
+    </div>
+    <div id="status"></div>
+    <div class="bar" id="bar"><div></div></div>
+    <div class="env" id="env"></div>
+    <details class="logbox"><summary>진행 기록 (문제가 생기면 여기 내용을 알려 주세요)</summary><pre id="log"></pre></details>
+  </section>
+
+  <section class="panel">
+    <div class="tools">
+      <h2 class="grow">대본</h2>
+      <button data-exp="txt" disabled>TXT</button>
+      <button data-exp="tstxt" disabled>TXT (시간 포함)</button>
+      <button data-exp="srt" disabled>SRT</button>
+      <button data-exp="vtt" disabled>VTT</button>
+      <button id="copy" disabled>복사</button>
+    </div>
+    <p class="hint">시간을 누르면 그 위치로 이동하고, 문장을 눌러 바로 고칠 수 있어요. 고친 내용은 내보내기에 반영돼요.</p>
+    <div id="segments"><div class="empty">아직 대본이 없어요.</div></div>
+  </section>
+</main>
+
+<script type="text/plain" id="engine-src">
+const CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+let T = null, asr = null, loadedKey = null;
+
+async function lib(post) {
+  if (T) return T;
+  post({ type: 'stage', text: '음성 인식 라이브러리 불러오는 중…' });
+  try { T = await import(CDN); }
+  catch (err) { throw new Error('라이브러리를 불러오지 못했어요 (인터넷 연결이나 jsdelivr 차단 확인): ' + (err && err.message || err)); }
+  T.env.allowLocalModels = false;
+  try { if (typeof caches === 'undefined') T.env.useBrowserCache = false; } catch { T.env.useBrowserCache = false; }
+  return T;
+}
+
+async function load(model, device, post) {
+  const key = model + '|' + device;
+  if (asr && loadedKey === key) { post({ type: 'stage', text: '모델이 이미 준비돼 있어요.' }); return; }
+  if (asr && asr.dispose) { try { await asr.dispose(); } catch {} }
+  asr = null;
+  const { pipeline } = await lib(post);
+  post({ type: 'stage', text: `모델 파일 확인 중… (${model.split('/').pop()}, ${device === 'webgpu' ? 'WebGPU' : 'CPU'})` });
+  const files = new Map(); let initDone = false;
+  const progress_callback = (p) => {
+    if (p.status === 'progress' && p.total) {
+      files.set(p.file, [p.loaded, p.total]);
+      let l = 0, t = 0; for (const [a, b] of files.values()) { l += a; t += b; }
+      post({ type: 'dl', loaded: l, total: t });
+    } else if (p.status === 'initiate') {
+      post({ type: 'log', text: '파일: ' + p.file });
+    } else if (p.status === 'done' && !initDone) {
+      // keep quiet per file; the final stage below covers it
+    }
+  };
+  const dtype = device === 'webgpu'
+    ? { encoder_model: 'fp32', decoder_model_merged: 'q4' }
+    : 'q8';
+  const p = pipeline('automatic-speech-recognition', model, { device, dtype, progress_callback });
+  asr = await p;
+  loadedKey = key;
+}
+
+export async function handle(m, post) {
+  try {
+    if (m.type === 'ping') { post({ type: 'pong' }); return; }
+    if (m.type === 'load') {
+      let device = m.device;
+      try { await load(m.model, device, post); }
+      catch (err) {
+        if (device === 'webgpu' && !String(err.message).startsWith('라이브러리')) {
+          post({ type: 'log', text: 'WebGPU 오류: ' + (err && err.message || err) });
+          post({ type: 'stage', text: 'WebGPU로 불러오지 못해 CPU로 다시 시도해요…' });
+          device = 'wasm'; await load(m.model, device, post);
+        } else throw err;
+      }
+      post({ type: 'loaded', device });
+    } else if (m.type === 'chunk') {
+      const opts = { task: 'transcribe', return_timestamps: true };
+      if (m.language) opts.language = m.language;
+      const out = await asr(m.audio, opts);
+      post({ type: 'chunk', id: m.id, text: out.text, chunks: out.chunks || [] });
+    }
+  } catch (err) {
+    post({ type: 'error', text: String(err && err.message || err) });
+  }
+}
+</script>
+
+<script type="module">
+const SR = 16000;
+const $ = (s) => document.querySelector(s);
+const drop = $('#drop'), fileIn = $('#file'), video = $('#video');
+const goBtn = $('#go'), stopBtn = $('#stop'), statusEl = $('#status'), bar = $('#bar'), barFill = $('#bar > div');
+const segBox = $('#segments');
+const expBtns = [...document.querySelectorAll('[data-exp]')], copyBtn = $('#copy');
+
+let currentFile = null, segments = [], running = false, cancelled = false;
+$('#env').textContent = '모델은 처음 한 번만 내려받고 그다음부터는 브라우저에 저장돼요.';
+
+// Check that WebGPU really hands out a GPU before touching the model; navigator.gpu alone isn't enough
+async function pickDevice() {
+  if ($('#accel').value === 'wasm') { log('가속: CPU 선택됨'); return 'wasm'; }
+  if (!navigator.gpu) { log('가속: 이 브라우저는 WebGPU 없음 → CPU'); return 'wasm'; }
+  try {
+    const ad = await navigator.gpu.requestAdapter();
+    if (!ad) { log('가속: GPU 어댑터를 받지 못함 (그래픽 가속 꺼짐 또는 GPU 차단) → CPU'); return 'wasm'; }
+    const dev = await ad.requestDevice(); dev.destroy();
+    log('가속: WebGPU 사용');
+    return 'webgpu';
+  } catch (err) { log('가속: WebGPU 확인 실패 (' + (err.message || err) + ') → CPU'); return 'wasm'; }
+}
+
+function setStatus(t, err = false) { statusEl.textContent = t; statusEl.classList.toggle('err', err); }
+function setBar(frac) { bar.style.display = frac == null ? 'none' : 'block'; barFill.style.width = ((frac || 0) * 100).toFixed(1) + '%'; }
+function fmt(s, sep = ',') {
+  s = Math.max(0, s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = Math.floor(s % 60), ms = Math.round((s % 1) * 1000) % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}${sep}${String(ms).padStart(3, '0')}`;
+}
+function short(s) { const m = Math.floor(s / 60), sec = Math.floor(s % 60); return `${m}:${String(sec).padStart(2, '0')}`; }
+
+// ---------- file input ----------
+drop.addEventListener('click', () => fileIn.click());
+drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fileIn.click(); });
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f) pick(f); });
+fileIn.addEventListener('change', () => { if (fileIn.files[0]) pick(fileIn.files[0]); });
+
+function pick(f) {
+  currentFile = f;
+  drop.querySelector('strong').textContent = f.name;
+  drop.querySelector('span').textContent = (f.size / 1048576).toFixed(1) + ' MB · 다른 파일을 고르려면 다시 누르세요';
+  video.src = URL.createObjectURL(f); video.style.display = 'block';
+  goBtn.disabled = false; setStatus('');
+}
+
+// ---------- audio ----------
+async function decodeAudio(file) {
+  const buf = await file.arrayBuffer();
+  let ctx;
+  try { ctx = new AudioContext({ sampleRate: SR }); } catch { ctx = new AudioContext(); }
+  try {
+    const ab = await ctx.decodeAudioData(buf);
+    let mono = mixDown(ab);
+    if (ab.sampleRate !== SR) mono = await resample(mono, ab.sampleRate);
+    return mono;
+  } finally { ctx.close(); }
+}
+function mixDown(ab) {
+  if (ab.numberOfChannels === 1) return ab.getChannelData(0).slice();
+  const out = new Float32Array(ab.length);
+  for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < d.length; i++) out[i] += d[i]; }
+  for (let i = 0; i < out.length; i++) out[i] /= ab.numberOfChannels;
+  return out;
+}
+async function resample(data, rate) {
+  const len = Math.ceil(data.length * SR / rate);
+  const oc = new OfflineAudioContext(1, len, SR);
+  const b = oc.createBuffer(1, data.length, rate); b.copyToChannel(data, 0);
+  const s = oc.createBufferSource(); s.buffer = b; s.connect(oc.destination); s.start();
+  return (await oc.startRendering()).getChannelData(0);
+}
+
+// Split into pieces under 30 s, cutting at the quietest point near each boundary
+function splitAudio(a, target = 27, look = 5) {
+  const out = [], win = Math.round(0.05 * SR);
+  let start = 0;
+  while (start < a.length) {
+    let end = Math.min(a.length, start + Math.round(target * SR));
+    if (end < a.length) {
+      const from = Math.max(start + win, end - Math.round(look * SR));
+      let best = end, bestE = Infinity;
+      for (let p = from; p + win <= end + Math.round(1.5 * SR) && p + win <= a.length; p += win) {
+        let e = 0; for (let i = p; i < p + win; i++) e += a[i] * a[i];
+        if (e < bestE) { bestE = e; best = p + (win >> 1); }
+      }
+      end = best;
+    }
+    out.push([start, end]); start = end;
+  }
+  return out;
+}
+function rms(a, s, e) { let t = 0; for (let i = s; i < e; i++) t += a[i] * a[i]; return Math.sqrt(t / Math.max(1, e - s)); }
+
+// ---------- engine (worker, or main thread as fallback) ----------
+let engine = null; // { send(msg, transfer), listeners:Set, kill() }
+const engineSrc = () => document.getElementById('engine-src').textContent;
+
+function makeWorkerEngine() {
+  return new Promise((resolve, reject) => {
+    let w;
+    try {
+      const src = engineSrc() + '\nself.onmessage = (e) => handle(e.data, (x) => self.postMessage(x));\n';
+      w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
+    } catch (err) { return reject(err); }
+    const listeners = new Set();
+    const eng = { kind: 'worker', listeners, send: (m, t) => w.postMessage(m, t || []), kill: () => w.terminate() };
+    const timer = setTimeout(() => { w.terminate(); reject(new Error('작업 스레드가 응답하지 않음')); }, 8000);
+    w.onerror = (ev) => {
+      ev.preventDefault?.();
+      const msg = ev.message || '작업 스레드 오류';
+      clearTimeout(timer); log('작업 스레드 오류: ' + msg);
+      listeners.forEach(fn => fn({ type: 'error', text: msg }));
+      reject(new Error(msg));
+    };
+    w.onmessage = (e) => {
+      if (e.data.type === 'pong') { clearTimeout(timer); resolve(eng); return; }
+      listeners.forEach(fn => fn(e.data));
+    };
+    w.postMessage({ type: 'ping' });
+  });
+}
+async function makeMainEngine() {
+  const mod = await import(URL.createObjectURL(new Blob([engineSrc()], { type: 'text/javascript' })));
+  const listeners = new Set();
+  const post = (x) => setTimeout(() => listeners.forEach(fn => fn(x)), 0);
+  return { kind: 'main', listeners, send: (m) => { mod.handle(m, post); }, kill: () => {} };
+}
+async function getEngine() {
+  if (engine) return engine;
+  setStage('작업 스레드 시작 중…');
+  try { engine = await makeWorkerEngine(); log('작업 스레드 시작됨'); }
+  catch (err) {
+    log('작업 스레드를 쓸 수 없어 화면 스레드에서 실행해요 (' + err.message + '). 처리 중엔 화면이 버벅일 수 있어요.');
+    engine = await makeMainEngine();
+  }
+  return engine;
+}
+async function ask(msg, transfer) {
+  const eng = await getEngine();
+  return new Promise((resolve, reject) => {
+    const h = (d) => {
+      if (d.type === 'dl') {
+        setBar(d.loaded / d.total);
+        if (d.loaded >= d.total) setStage('모델 초기화 중… (처음엔 GPU 준비로 1~3분 걸릴 수 있어요)');
+        else setStage(`모델 내려받는 중… ${(d.loaded / 1048576).toFixed(0)} / ${(d.total / 1048576).toFixed(0)} MB`);
+        return;
+      }
+      if (d.type === 'stage') { setStage(d.text); log(d.text); return; }
+      if (d.type === 'log') { log(d.text); return; }
+      eng.listeners.delete(h);
+      d.type === 'error' ? reject(new Error(d.text)) : resolve(d);
+    };
+    eng.listeners.add(h);
+    eng.send(msg, transfer);
+  });
+}
+
+// ---------- status with elapsed timer + log ----------
+let stageText = '', stageAt = 0, ticker = null;
+function setStage(t) {
+  stageText = t; stageAt = performance.now(); paintStage();
+  if (!ticker) ticker = setInterval(paintStage, 1000);
+}
+function paintStage() {
+  if (!running) { clearInterval(ticker); ticker = null; return; }
+  const s = Math.floor((performance.now() - stageAt) / 1000);
+  setStatus(stageText + (s >= 3 ? ` · ${s}초째` : ''));
+}
+function stopStage() { clearInterval(ticker); ticker = null; }
+const logEl = document.getElementById('log');
+function log(t) {
+  const d = new Date();
+  logEl.textContent += `[${d.toTimeString().slice(0, 8)}] ${t}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ---------- run ----------
+goBtn.addEventListener('click', run);
+stopBtn.addEventListener('click', () => {
+  cancelled = true; stopBtn.disabled = true;
+  if (engine) { engine.kill(); if (engine.kind === 'worker') engine = null; }
+  log('사용자가 중지함');
+  finish('중지했어요. 지금까지 나온 대본은 그대로 남아 있어요.');
+});
+
+async function run() {
+  if (!currentFile || running) return;
+  running = true; cancelled = false;
+  goBtn.disabled = true; stopBtn.disabled = false;
+  segments = []; render();
+  try {
+    log(`시작: ${currentFile.name} (${(currentFile.size / 1048576).toFixed(0)} MB)`);
+    setStage('영상에서 소리를 꺼내는 중…'); setBar(null);
+    let audio;
+    try { audio = await decodeAudio(currentFile); }
+    catch { throw new Error('이 파일의 오디오를 읽지 못했어요. 코덱이 브라우저에서 지원되지 않을 수 있어요 (Chrome에서 다시 시도해 보세요).'); }
+    if (cancelled) return;
+    const dur = audio.length / SR;
+    log(`소리 추출 완료: ${short(dur)}`);
+
+    setStage('모델 준비 중…'); setBar(0);
+    const t0 = performance.now();
+    const device = await pickDevice();
+    if (device === 'wasm') setStage('GPU를 쓸 수 없어 CPU로 진행해요 (느려요)…');
+    let loaded;
+    try { loaded = await ask({ type: 'load', model: $('#model').value, device }); }
+    catch (err) {
+      throw new Error(err.message + (device === 'webgpu'
+        ? ' → 가속을 "CPU만 사용"으로 바꾸고 페이지를 새로고침한 뒤 다시 해 보세요.'
+        : ''));
+    }
+    if (cancelled) return;
+    log('모델 준비 완료 (' + loaded.device + ')');
+    $('#env').textContent = `가속: ${loaded.device === 'webgpu' ? 'WebGPU' : 'CPU (WASM)'} · 길이 ${short(dur)}`;
+
+    const parts = splitAudio(audio);
+    const lang = $('#lang').value;
+    const tStart = performance.now();
+    for (let i = 0; i < parts.length; i++) {
+      if (cancelled) return;
+      const [s, e] = parts[i];
+      const done = s / SR;
+      let eta = '';
+      if (i > 0) { const per = (performance.now() - tStart) / done; eta = ` · 남은 시간 약 ${short(per * (dur - done) / 1000)}`; }
+      setStage(i === 0 ? '첫 구간 받아 적는 중… (처음 한 번은 준비 때문에 느려요)' : `받아 적는 중… ${short(done)} / ${short(dur)}${eta}`); setBar(done / dur);
+      if (rms(audio, s, e) < 0.004) continue; // near-silence: skip (Whisper tends to invent text on silence)
+      const piece = audio.slice(s, e);
+      const r = await ask({ type: 'chunk', id: i, audio: piece, language: lang }, [piece.buffer]);
+      addChunk(r, s / SR, e / SR);
+    }
+    setBar(1);
+    finish(`완료 · ${segments.length}개 문장 · ${((performance.now() - t0) / 1000).toFixed(0)}초 걸림`);
+  } catch (err) {
+    if (!cancelled) { finish(err.message || String(err), true); }
+  }
+}
+function finish(msg, err = false) {
+  running = false; stopStage(); goBtn.disabled = !currentFile; stopBtn.disabled = true;
+  setStatus(msg, err); log((err ? '오류: ' : '') + msg); if (err) setBar(null);
+}
+
+const NOISE = /^[\s.。,，…!?♪~\-]*$|^\((음악|박수|웃음)\)$|^\[(음악|박수|웃음)\]$/;
+function addChunk(r, off, end) {
+  let list = (r.chunks || []).map(c => ({
+    start: off + (c.timestamp?.[0] ?? 0),
+    end: off + (c.timestamp?.[1] ?? (end - off)),
+    text: (c.text || '').trim(),
+  }));
+  if (!list.length && r.text) list = [{ start: off, end, text: r.text.trim() }];
+  for (const s of list) {
+    if (!s.text || NOISE.test(s.text)) continue;
+    if (!(s.end > s.start)) s.end = Math.min(end, s.start + 2);
+    const prev = segments[segments.length - 1];
+    if (prev && prev.text === s.text) continue; // repeated hallucination guard
+    segments.push(s);
+  }
+  render();
+}
+
+// ---------- view ----------
+function render() {
+  const any = segments.length > 0;
+  expBtns.forEach(b => b.disabled = !any); copyBtn.disabled = !any;
+  if (!any) { segBox.innerHTML = `<div class="empty">${running ? '첫 문장을 기다리는 중…' : '아직 대본이 없어요.'}</div>`; return; }
+  const atBottom = segBox.scrollTop + segBox.clientHeight >= segBox.scrollHeight - 30;
+  segBox.innerHTML = '';
+  segments.forEach((s, i) => {
+    const row = document.createElement('div'); row.className = 'seg';
+    const t = document.createElement('div'); t.className = 't'; t.textContent = short(s.start);
+    t.title = `${fmt(s.start)} → ${fmt(s.end)}`;
+    t.onclick = () => { video.currentTime = s.start; video.play().catch(() => {}); };
+    const x = document.createElement('div'); x.className = 'x'; x.contentEditable = 'plaintext-only';
+    if (x.contentEditable !== 'plaintext-only') x.contentEditable = 'true';
+    x.textContent = s.text;
+    x.oninput = () => { segments[i].text = x.textContent; };
+    row.append(t, x); segBox.append(row);
+  });
+  if (atBottom) segBox.scrollTop = segBox.scrollHeight;
+}
+
+// ---------- export ----------
+function build(kind) {
+  const ss = segments.filter(s => s.text.trim());
+  if (kind === 'txt') return ss.map(s => s.text.trim()).join('\n') + '\n';
+  if (kind === 'tstxt') return ss.map(s => `[${short(s.start)}] ${s.text.trim()}`).join('\n') + '\n';
+  if (kind === 'srt') return ss.map((s, i) => `${i + 1}\n${fmt(s.start)} --> ${fmt(s.end)}\n${s.text.trim()}\n`).join('\n');
+  if (kind === 'vtt') return 'WEBVTT\n\n' + ss.map(s => `${fmt(s.start, '.')} --> ${fmt(s.end, '.')}\n${s.text.trim()}\n`).join('\n');
+}
+expBtns.forEach(b => b.addEventListener('click', () => {
+  const kind = b.dataset.exp, ext = kind === 'tstxt' ? 'txt' : kind;
+  const base = (currentFile?.name || '대본').replace(/\.[^.]+$/, '');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([build(kind)], { type: 'text/plain;charset=utf-8' }));
+  a.download = `${base}${kind === 'tstxt' ? '_시간' : ''}.${ext}`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}));
+copyBtn.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(build('txt')); copyBtn.textContent = '복사됨'; }
+  catch { copyBtn.textContent = '복사 실패'; }
+  setTimeout(() => copyBtn.textContent = '복사', 1500);
+});
+
+window.__test = { splitAudio, fmt, build, addChunk, get segments() { return segments; }, set segments(v) { segments = v; } };
+</script>
+</body>
+</html>
